@@ -1,0 +1,103 @@
+name: Render Short
+
+on:
+  workflow_dispatch:
+    inputs:
+      kualitas:
+        description: "Kualitas render"
+        type: choice
+        default: "hd-1080p"
+        options:
+          - hd-1080p
+          - preview-540p-cepat
+      suara:
+        description: "Suara narator"
+        type: choice
+        default: "id-ID-ArdiNeural"
+        options:
+          - id-ID-ArdiNeural
+          - id-ID-GadisNeural
+      kecepatan:
+        description: "Kecepatan bicara (contoh +10%, +15%, +20%)"
+        type: string
+        default: "+15%"
+  push:
+    paths:
+      - "video-project.zip"
+
+permissions:
+  contents: write
+
+jobs:
+  render:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    steps:
+      - name: Ambil repo
+        uses: actions/checkout@v4
+
+      - name: Ekstrak proyek dari video-project.zip
+        run: |
+          if [ ! -f video-project.zip ]; then
+            echo "File video-project.zip tidak ditemukan di root repo."; exit 1
+          fi
+          mkdir -p app
+          unzip -q -o video-project.zip -d app
+          ls -la app
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Pasang dependensi sistem (Chrome headless, ffmpeg, font)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-noto-core libnss3 libdbus-1-3 libatk1.0-0 \
+            libatk-bridge2.0-0 libasound2 libxrandr2 libxkbcommon0 libxfixes3 libxcomposite1 \
+            libxdamage1 libgbm1 libcups2 libpango-1.0-0 libcairo2 libxshmfence1 libgtk-3-0
+
+      - name: Buat suara narator, efek suara, dan musik
+        working-directory: app
+        env:
+          VOICE: ${{ inputs.suara || 'id-ID-ArdiNeural' }}
+          RATE: ${{ inputs.kecepatan || '+15%' }}
+        run: |
+          pip install edge-tts gTTS numpy
+          python3 scripts/make_assets.py
+
+      - name: Pasang paket Node
+        working-directory: app
+        run: npm install --no-audit --no-fund
+
+      - name: Render video
+        working-directory: app
+        run: |
+          SCALE=1
+          if [ "${{ inputs.kualitas }}" = "preview-540p-cepat" ]; then SCALE=0.5; fi
+          mkdir -p out
+          render() {
+            npx remotion render src/index.js ShortVideo out/video.mp4 \
+              --codec=h264 --crf=18 --gl=swangle --concurrency=$1 \
+              --image-format=jpeg --jpeg-quality=95 --scale=$SCALE \
+              --timeout=240000 --log=info
+          }
+          # coba 4 proses paralel; kalau gagal (mis. WebGL), ulang dengan 1 proses
+          render 4 || { echo "Ulangi dengan 1 proses"; render 1; }
+
+      - name: Simpan hasil sebagai Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: video-short
+          path: app/out/video.mp4
+
+      - name: Buat Release (unduh langsung dari HP)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "short-${{ github.run_number }}" app/out/video.mp4 \
+            --title "Short #${{ github.run_number }}" \
+            --notes "Video hasil render otomatis. Unduh file video.mp4 di bawah."
